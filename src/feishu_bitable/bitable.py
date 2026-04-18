@@ -264,10 +264,40 @@ class BitableManager:
     def _convert_field_value(self, value: Any) -> Any:
         if value is None:
             return ""
-        if isinstance(value, dict):
-            return str(value)
+        
         if isinstance(value, list):
+            if len(value) == 0:
+                return ""
+            
+            first_item = value[0]
+            if isinstance(first_item, dict):
+                if "text" in first_item:
+                    texts = []
+                    for item in value:
+                        if isinstance(item, dict) and "text" in item:
+                            texts.append(item["text"])
+                    return "\n".join(texts)
+                
+                if "name" in first_item:
+                    names = []
+                    for item in value:
+                        if isinstance(item, dict) and "name" in item:
+                            names.append(item["name"])
+                    return ", ".join(names)
+                
+                return str(value)
+            
             return ", ".join(str(v) for v in value)
+        
+        if isinstance(value, dict):
+            if "value" in value:
+                inner_value = value["value"]
+                if isinstance(inner_value, list):
+                    return self._convert_field_value(inner_value)
+                return str(inner_value)
+            
+            return str(value)
+        
         return value
 
     def add_fields(

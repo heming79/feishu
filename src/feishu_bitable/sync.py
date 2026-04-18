@@ -48,15 +48,30 @@ class SyncManager:
                 continue
             
             value = row[col]
-            if pd.isna(value) or value is None:
+            if pd.isna(value) or value is None or value == "":
                 continue
             
             field_info = field_configs.get(col, {})
             field_type = field_info.get("field_type", 1)
+            ui_type = field_info.get("ui_type")
+            field_prop = field_info.get("property", {})
+            
+            if field_type == 20 or ui_type == "Formula":
+                continue
+            
+            if isinstance(value, str):
+                value = value.strip()
+            
+            if field_type == 11:
+                if isinstance(value, list):
+                    has_id = all(isinstance(item, dict) and "id" in item for item in value)
+                    if not has_id:
+                        continue
+                else:
+                    continue
             
             if field_type in [3, 4]:
                 if isinstance(value, str):
-                    value = value.strip()
                     if field_type == 4:
                         value = [v.strip() for v in value.split(",") if v.strip()]
             
@@ -194,10 +209,49 @@ class SyncManager:
         for field in fields:
             configs[field["field_name"]] = {
                 "field_id": field["field_id"],
-                "field_type": field["field_type"],
+                "field_type": field.get("field_type", field.get("type", 1)),
+                "ui_type": field.get("ui_type"),
                 "property": field.get("property", {})
             }
         return configs
+
+    def _extract_text_from_value(self, value: Any) -> str:
+        if value is None:
+            return ""
+        
+        if isinstance(value, str):
+            return value.strip()
+        
+        if isinstance(value, list):
+            if len(value) == 0:
+                return ""
+            
+            first_item = value[0]
+            if isinstance(first_item, dict):
+                if "text" in first_item:
+                    texts = []
+                    for item in value:
+                        if isinstance(item, dict) and "text" in item:
+                            texts.append(item["text"])
+                    return "\n".join(texts).strip()
+                
+                if "name" in first_item:
+                    names = []
+                    for item in value:
+                        if isinstance(item, dict) and "name" in item:
+                            names.append(item["name"])
+                    return ", ".join(names).strip()
+                
+                return str(value).strip()
+            
+            return ", ".join(str(v).strip() for v in value)
+        
+        if isinstance(value, dict):
+            if "value" in value:
+                return self._extract_text_from_value(value["value"])
+            return str(value).strip()
+        
+        return str(value).strip()
 
     def _generate_key(self, data: Dict[str, Any], key_columns: List[str]) -> str:
         if not key_columns:
@@ -205,9 +259,8 @@ class SyncManager:
         key_parts = []
         for col in key_columns:
             value = data.get(col, "")
-            if value is None:
-                value = ""
-            key_parts.append(str(self._normalize_value(value)))
+            extracted = self._extract_text_from_value(value)
+            key_parts.append(extracted)
         return "|".join(key_parts)
 
     def _records_are_equal(
@@ -231,25 +284,26 @@ class SyncManager:
         return True
 
     def _normalize_for_comparison(self, value: Any, field_type: int) -> Any:
-        if value is None or value == "":
+        if value is None or value == "" or (isinstance(value, list) and len(value) == 0):
+            return None
+        
+        extracted = self._extract_text_from_value(value)
+        
+        if extracted == "" or extracted is None:
             return None
         
         if field_type == 2:
             try:
-                return float(value)
+                return float(extracted)
             except (ValueError, TypeError):
-                return value
+                return extracted
         
         if field_type in [3, 4]:
-            if isinstance(value, str):
-                return tuple(sorted(v.strip() for v in value.split(",") if v.strip()))
-            if isinstance(value, list):
-                return tuple(sorted(str(v) for v in value))
+            if isinstance(extracted, str):
+                return tuple(sorted(v.strip() for v in extracted.split(",") if v.strip()))
+            return extracted
         
-        if isinstance(value, str):
-            return value.strip()
-        
-        return value
+        return extracted.strip() if isinstance(extracted, str) else extracted
 
     def quick_sync(
         self,

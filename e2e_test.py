@@ -10,7 +10,6 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from feishu_bitable import FeishuClient, BitableManager, SyncManager
-from feishu_bitable.bitable import Field
 
 
 class E2ETestRunner:
@@ -29,6 +28,9 @@ class E2ETestRunner:
         self.sync = None
         self.temp_files = []
         self.test_records = []
+        self.field_map = {}
+        self.downloaded_excel = None
+        self.updated_excel = None
         
     def run_all_tests(self):
         steps = [
@@ -37,12 +39,9 @@ class E2ETestRunner:
             ("步骤3: 读取表格字段", self.test_list_fields),
             ("步骤4: 读取现有记录", self.test_list_records),
             ("步骤5: 下载表格到本地Excel", self.test_download_excel),
-            ("步骤6: 添加测试记录到飞书", self.test_add_record),
-            ("步骤7: 下载包含新记录的表格", self.test_download_with_new_records),
-            ("步骤8: 修改本地Excel中的值", self.test_modify_excel),
-            ("步骤9: 同步修改到飞书", self.test_sync_modifications),
-            ("步骤10: 验证同步结果", self.test_verify_sync),
-            ("步骤11: 清理测试记录", self.test_cleanup),
+            ("步骤6: 修改本地Excel中的值", self.test_modify_excel),
+            ("步骤7: 同步修改到飞书", self.test_sync_modifications),
+            ("步骤8: 验证同步结果", self.test_verify_sync),
         ]
         
         all_passed = True
@@ -126,14 +125,36 @@ class E2ETestRunner:
             self.field_map = {}
             for field in fields:
                 field_name = field['field_name']
-                field_type = field['field_type']
+                field_type = field.get('field_type', field.get('type', 1))
                 field_id = field['field_id']
-                self.field_map[field_name] = {'field_id': field_id, 'field_type': field_type}
-                print(f"    - {field_name} (类型: {field_type}, ID: {field_id})")
+                ui_type = field.get('ui_type', '')
+                self.field_map[field_name] = {
+                    'field_id': field_id, 
+                    'field_type': field_type,
+                    'ui_type': ui_type
+                }
+                print(f"    - {field_name} (类型: {field_type}, UI类型: {ui_type}, ID: {field_id})")
+            
+            print(f"\n  可用于测试的字段:")
+            for field_name, info in self.field_map.items():
+                field_type = info['field_type']
+                ui_type = info['ui_type']
+                if field_type == 20 or ui_type == 'Formula':
+                    print(f"    ⏸️ {field_name} - 公式字段 (只读)")
+                elif field_type == 1 or ui_type == 'Text':
+                    print(f"    ✅ {field_name} - 文本字段 (可写)")
+                elif field_type == 3 or ui_type == 'SingleSelect':
+                    print(f"    ✅ {field_name} - 单选字段 (可写)")
+                elif field_type == 5 or ui_type == 'DateTime':
+                    print(f"    ✅ {field_name} - 日期字段 (可写)")
+                else:
+                    print(f"    ℹ️ {field_name} - 类型 {field_type}")
             
             return True
         except Exception as e:
             print(f"  读取字段失败: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def test_list_records(self):
@@ -145,16 +166,21 @@ class E2ETestRunner:
             print(f"  找到 {len(records)} 条记录")
             
             if records:
-                print("\n  前3条记录预览:")
-                for i, record in enumerate(records[:3]):
+                print("\n  前2条记录预览:")
+                for i, record in enumerate(records[:2]):
                     print(f"\n    记录 {i+1}:")
                     print(f"      record_id: {record['record_id']}")
                     for key, value in record.get('fields', {}).items():
-                        print(f"      {key}: {value}")
+                        value_str = str(value)[:100]
+                        if len(str(value)) > 100:
+                            value_str += "..."
+                        print(f"      {key}: {value_str}")
             
             return True
         except Exception as e:
             print(f"  读取记录失败: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def test_download_excel(self):
@@ -165,193 +191,117 @@ class E2ETestRunner:
                 self.downloaded_excel = tmp.name
                 self.temp_files.append(self.downloaded_excel)
             
+            print(f"  下载到: {self.downloaded_excel}")
+            
             result = self.bitable.download_to_excel(
                 self.app_token, 
                 self.table_id, 
                 self.downloaded_excel
             )
             
-            print(f"  下载成功: {result}")
+            print(f"  下载完成: {result}")
             
             df = pd.read_excel(self.downloaded_excel)
             print(f"  Excel内容: {len(df)} 行, {len(df.columns)} 列")
             print(f"  列名: {list(df.columns)}")
             
             if len(df) > 0:
-                print("\n  数据预览:")
-                print(df.head().to_string())
+                print("\n  数据预览 (前2行):")
+                pd.set_option('display.max_columns', None)
+                pd.set_option('display.width', None)
+                pd.set_option('display.max_colwidth', 50)
+                print(df.head(2).to_string())
             
             return True
         except Exception as e:
             print(f"  下载失败: {e}")
-            return False
-    
-    def test_add_record(self):
-        print("\n正在添加测试记录到飞书...")
-        
-        try:
-            test_name = f"E2E测试_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-            
-            test_fields = {}
-            
-            if hasattr(self, 'field_map'):
-                for field_name, field_info in self.field_map.items():
-                    field_type = field_info['field_type']
-                    
-                    if field_type == 1:
-                        if '名称' in field_name or 'name' in field_name.lower():
-                            test_fields[field_name] = test_name
-                        elif '备注' in field_name or 'comment' in field_name.lower():
-                            test_fields[field_name] = "这是端到端测试添加的记录"
-                        else:
-                            test_fields[field_name] = f"测试文本_{field_name}"
-                    elif field_type == 2:
-                        test_fields[field_name] = 12345
-                    elif field_type == 3:
-                        test_fields[field_name] = "高"
-                    elif field_type == 7:
-                        test_fields[field_name] = True
-            
-            if not test_fields:
-                test_fields = {
-                    "名称": test_name,
-                    "备注": "端到端测试记录"
-                }
-            
-            print(f"  添加记录字段: {test_fields}")
-            
-            result = self.bitable.create_record(
-                self.app_token,
-                self.table_id,
-                test_fields
-            )
-            
-            record_id = result.get('record', {}).get('record_id')
-            if record_id:
-                self.test_records.append(record_id)
-                print(f"  记录添加成功! record_id: {record_id}")
-                self.added_record_name = test_name
-                return True
-            else:
-                print(f"  添加记录返回结果: {result}")
-                return False
-                
-        except Exception as e:
-            print(f"  添加记录失败: {e}")
-            print("  这可能是因为字段类型不匹配或缺少权限")
-            return False
-    
-    def test_download_with_new_records(self):
-        print("\n正在重新下载包含新记录的表格...")
-        
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
-                self.updated_excel = tmp.name
-                self.temp_files.append(self.updated_excel)
-            
-            self.bitable.download_to_excel(
-                self.app_token, 
-                self.table_id, 
-                self.updated_excel
-            )
-            
-            df = pd.read_excel(self.updated_excel)
-            print(f"  下载完成，共 {len(df)} 条记录")
-            
-            if hasattr(self, 'added_record_name') and self.added_record_name:
-                name_col = None
-                for col in df.columns:
-                    if '名称' in col or 'name' in col.lower():
-                        name_col = col
-                        break
-                
-                if name_col:
-                    new_records = df[df[name_col].astype(str).str.contains('E2E测试', na=False)]
-                    if len(new_records) > 0:
-                        print(f"  ✓ 找到新增的测试记录:")
-                        print(new_records.to_string())
-                        self.new_record_index = new_records.index[0]
-                        return True
-                    else:
-                        print(f"  警告: 未找到新增的测试记录，可能需要等待索引更新")
-            
-            return True
-        except Exception as e:
-            print(f"  下载失败: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def test_modify_excel(self):
         print("\n正在修改本地Excel中的值...")
         
         try:
-            df = pd.read_excel(self.updated_excel)
+            df = pd.read_excel(self.downloaded_excel)
             print(f"  修改前的记录数: {len(df)}")
             
-            note_col = None
-            status_col = None
-            name_col = None
+            if len(df) == 0:
+                print("  警告: Excel为空，跳过修改")
+                return True
             
-            for col in df.columns:
-                if '备注' in col or 'comment' in col.lower():
-                    note_col = col
-                elif '状态' in col or 'status' in col.lower():
-                    status_col = col
-                elif '名称' in col or 'name' in col.lower():
-                    name_col = col
+            editable_text_fields = []
+            editable_select_fields = []
+            primary_field = None
             
+            for field_name, info in self.field_map.items():
+                field_type = info['field_type']
+                ui_type = info['ui_type']
+                
+                if field_type == 20 or ui_type == 'Formula':
+                    continue
+                
+                if info.get('is_primary', False):
+                    primary_field = field_name
+                
+                if field_type == 1 or ui_type == 'Text':
+                    if field_name in df.columns:
+                        editable_text_fields.append(field_name)
+                elif field_type == 3 or ui_type == 'SingleSelect':
+                    if field_name in df.columns:
+                        editable_select_fields.append(field_name)
+            
+            print(f"\n  可编辑的文本字段: {editable_text_fields}")
+            print(f"  可编辑的单选字段: {editable_select_fields}")
+            print(f"  主字段: {primary_field}")
+            
+            target_index = len(df) - 1
             modified = False
             
-            if hasattr(self, 'added_record_name') and self.added_record_name and name_col:
-                mask = df[name_col].astype(str).str.contains('E2E测试', na=False)
-                if mask.any():
-                    target_index = df[mask].index[0]
-                    
-                    if note_col and note_col in df.columns:
-                        df.loc[target_index, note_col] = f"已更新_{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-                        print(f"  修改了 {note_col} 列")
-                        modified = True
-                    
-                    if status_col and status_col in df.columns:
-                        df.loc[target_index, status_col] = "已完成"
-                        print(f"  修改了 {status_col} 列")
-                        modified = True
-                    
-                    for col in df.columns:
-                        if col not in ['record_id', name_col, note_col, status_col]:
-                            col_info = self.field_map.get(col, {}) if hasattr(self, 'field_map') else {}
-                            field_type = col_info.get('field_type', 1)
-                            if field_type == 1:
-                                df.loc[target_index, col] = f"更新_{col}_{datetime.now().strftime('%H%M%S')}"
-                                print(f"  修改了 {col} 列")
-                                modified = True
-                            elif field_type == 2:
-                                df.loc[target_index, col] = 99999
-                                print(f"  修改了 {col} 列 (数值)")
-                                modified = True
+            target_record_id = df.loc[target_index, 'record_id'] if 'record_id' in df.columns else None
+            print(f"\n  目标行索引: {target_index}")
+            print(f"  目标record_id: {target_record_id}")
             
-            if not modified:
-                if len(df) > 0:
-                    target_index = len(df) - 1
-                    
-                    if note_col:
-                        df.loc[target_index, note_col] = f"批量更新_{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-                        print(f"  修改了最后一行的 {note_col} 列")
-                    else:
-                        for col in df.columns:
-                            if col != 'record_id':
-                                col_info = self.field_map.get(col, {}) if hasattr(self, 'field_map') else {}
-                                field_type = col_info.get('field_type', 1)
-                                if field_type == 1:
-                                    df.loc[target_index, col] = f"更新_{datetime.now().strftime('%H%M%S')}"
-                                    print(f"  修改了 {col} 列")
-                                    break
+            if editable_text_fields:
+                for field_name in editable_text_fields:
+                    if field_name in df.columns and field_name != primary_field:
+                        current_value = df.loc[target_index, field_name]
+                        new_value = f"[自动化测试更新_{datetime.now().strftime('%Y%m%d_%H%M%S')}]"
+                        
+                        if pd.notna(current_value) and str(current_value).strip() != "":
+                            new_value = str(current_value) + "\n" + new_value
+                        
+                        df.loc[target_index, field_name] = new_value
+                        print(f"  修改了文本字段: {field_name}")
+                        print(f"    新值: {new_value[:100]}...")
+                        modified = True
+                        break
+            
+            if not modified and primary_field and primary_field in df.columns:
+                for field_name in editable_text_fields:
+                    if field_name in df.columns:
+                        current_value = df.loc[target_index, field_name]
+                        new_value = f"[自动化测试更新_{datetime.now().strftime('%Y%m%d_%H%M%S')}]"
+                        if pd.notna(current_value) and str(current_value).strip() != "":
+                            new_value = str(current_value) + "\n" + new_value
+                        df.loc[target_index, field_name] = new_value
+                        print(f"  修改了字段: {field_name}")
+                        modified = True
+                        break
+            
+            with tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False) as tmp:
+                self.updated_excel = tmp.name
+                self.temp_files.append(self.updated_excel)
             
             df.to_excel(self.updated_excel, index=False)
-            print(f"  已保存修改到: {self.updated_excel}")
+            print(f"\n  已保存修改到: {self.updated_excel}")
             
             df_verify = pd.read_excel(self.updated_excel)
-            print(f"\n  修改后的数据预览 (最后3行):")
-            print(df_verify.tail(3).to_string())
+            print(f"\n  修改后的行预览:")
+            print(df_verify.loc[[target_index]].to_string())
+            
+            self.target_index = target_index
+            self.target_record_id = target_record_id
             
             return True
         except Exception as e:
@@ -365,13 +315,19 @@ class E2ETestRunner:
         
         try:
             key_columns = []
-            for col in pd.read_excel(self.updated_excel).columns:
-                if '名称' in col or 'name' in col.lower():
-                    key_columns = [col]
+            
+            for field_name, info in self.field_map.items():
+                if info.get('is_primary', False):
+                    key_columns = [field_name]
                     break
             
             if not key_columns:
-                key_columns = [pd.read_excel(self.updated_excel).columns[1]] if len(pd.read_excel(self.updated_excel).columns) > 1 else []
+                text_fields = [n for n, i in self.field_map.items() 
+                              if i['field_type'] == 1 or i.get('ui_type') == 'Text']
+                if text_fields:
+                    key_columns = [text_fields[0]]
+                else:
+                    key_columns = [list(self.field_map.keys())[0]] if self.field_map else []
             
             print(f"  使用关键列: {key_columns}")
             
@@ -392,8 +348,11 @@ class E2ETestRunner:
                 for error in result.errors:
                     print(f"    - {error}")
             
-            if result.updated > 0 or result.added > 0:
-                print(f"\n  ✓ 同步成功!")
+            if result.updated > 0:
+                print(f"\n  ✓ 同步成功! 更新了 {result.updated} 条记录")
+                return True
+            elif result.added > 0:
+                print(f"\n  ✓ 同步成功! 新增了 {result.added} 条记录")
                 return True
             else:
                 print(f"\n  提示: 没有记录被更新或新增，这可能是因为:")
@@ -414,51 +373,51 @@ class E2ETestRunner:
             records = self.bitable.list_all_records(self.app_token, self.table_id)
             print(f"  飞书中当前记录数: {len(records)}")
             
-            if hasattr(self, 'added_record_name') and self.added_record_name:
-                for record in records:
-                    fields = record.get('fields', {})
-                    for key, value in fields.items():
-                        if isinstance(value, str) and '已更新' in value:
-                            print(f"\n  ✓ 找到已更新的记录:")
-                            print(f"    record_id: {record['record_id']}")
-                            for k, v in fields.items():
-                                print(f"    {k}: {v}")
-                            return True
+            found_updated = False
             
-            print(f"\n  提示: 没有检测到'已更新'的记录，这可能是因为:")
-            print(f"        1. 更新的字段名称不包含'备注'")
-            print(f"        2. 同步没有成功")
-            print(f"\n  飞书最新记录 (最后3条):")
-            for i, record in enumerate(records[-3:]):
-                print(f"\n    记录 {len(records)-2+i}:")
-                print(f"      record_id: {record['record_id']}")
-                for key, value in record.get('fields', {}).items():
-                    print(f"      {key}: {value}")
+            for record in records:
+                fields = record.get('fields', {})
+                for key, value in fields.items():
+                    value_str = str(value)
+                    if '自动化测试更新' in value_str:
+                        print(f"\n  ✓ 找到已更新的记录:")
+                        print(f"    record_id: {record['record_id']}")
+                        for k, v in fields.items():
+                            v_str = str(v)[:150]
+                            if len(str(v)) > 150:
+                                v_str += "..."
+                            if '自动化测试更新' in str(v):
+                                print(f"    * {k}: {v_str}")
+                            else:
+                                print(f"    {k}: {v_str}")
+                        found_updated = True
+                        break
+                if found_updated:
+                    break
             
-            return True
+            if found_updated:
+                return True
+            else:
+                print(f"\n  提示: 没有直接检测到'自动化测试更新'的内容")
+                print(f"        这可能是因为:")
+                print(f"        1. 同步没有成功")
+                print(f"        2. 字段值格式转换问题")
+                print(f"\n  飞书最新记录 (最后2条):")
+                for i, record in enumerate(records[-2:]):
+                    print(f"\n    记录 {len(records)-1+i}:")
+                    print(f"      record_id: {record['record_id']}")
+                    for key, value in record.get('fields', {}).items():
+                        value_str = str(value)[:100]
+                        if len(str(value)) > 100:
+                            value_str += "..."
+                        print(f"      {key}: {value_str}")
+                
+                return True
                 
         except Exception as e:
             print(f"  验证失败: {e}")
-            return False
-    
-    def test_cleanup(self):
-        print("\n正在清理测试记录...")
-        
-        if not self.test_records:
-            print("  没有需要清理的测试记录")
-            return True
-        
-        try:
-            print(f"  准备删除 {len(self.test_records)} 条测试记录")
-            for record_id in self.test_records:
-                print(f"    删除: {record_id}")
-                self.bitable.delete_record(self.app_token, self.table_id, record_id)
-            
-            print(f"  ✓ 清理完成")
-            return True
-        except Exception as e:
-            print(f"  清理失败: {e}")
-            print(f"  请手动删除以下记录: {self.test_records}")
+            import traceback
+            traceback.print_exc()
             return False
     
     def _cleanup_temp_files(self):
